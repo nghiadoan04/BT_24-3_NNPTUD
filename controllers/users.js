@@ -1,5 +1,11 @@
 let userModel = require("../schemas/users");
 let bcrypt = require('bcrypt');
+let ExcelJS = require('exceljs');
+let fs = require('fs');
+let path = require('path');
+let { generateRandomPassword } = require('../utils/passwordGenerator');
+let { sendPasswordEmail } = require('../utils/mailHandler');
+let roleModel = require('../schemas/roles');
 
 module.exports = {
     CreateAnUser: async function (username, password, email, role,session,
@@ -62,6 +68,119 @@ module.exports = {
             return user;
         } catch (error) {
             return false;
+        }
+    },
+
+    ImportUsersFromExcel: async function (filePath) {
+        try {
+            const workbook = new ExcelJS.Workbook();
+            await workbook.xlsx.readFile(filePath);
+            const worksheet = workbook.getWorksheet(1);
+
+            // Get user role ID
+            const userRole = await roleModel.findOne({ name: 'user', isDeleted: false });
+            if (!userRole) {
+                throw new Error("Role 'user' not found in database");
+            }
+
+            const results = {
+                success: [],
+                errors: []
+            };
+
+            // Process rows with async/await
+            const rowsToProcess = [];
+            worksheet.eachRow((row, rowNum) => {
+                if (rowNum > 1) {
+                    rowsToProcess.push({ row, rowNum });
+                }
+            });
+
+            for (const { row, rowNum } of rowsToProcess) {
+                try {
+                    const username = row.getCell(1).value;
+                    const emailCell = row.getCell(2).value;
+                    
+                    // Handle formula result or text value
+                    let email = emailCell;
+                    if (typeof emailCell === 'object' && emailCell !== null) {
+                        email = emailCell.result || emailCell.text || emailCell.toString();
+                    }
+
+                    // Validate username and email
+                    if (!username || !email) {
+                        results.errors.push({
+                            row: rowNum,
+                            message: 'Username hoặc email không hợp lệ'
+                        });
+                        continue;
+                    }
+
+                    // Check if user already exists
+                    const existingUser = await userModel.findOne({
+                        $or: [{ username: username }, { email: email }]
+                    });
+
+                    if (existingUser) {
+                        results.errors.push({
+                            row: rowNum,
+                            username: username,
+                            message: 'Username hoặc email đã tồn tại'
+                        });
+                        continue;
+                    }
+
+                    // Generate random password (16 characters)
+                    const password = generateRandomPassword(16);
+
+                    // Hash password
+                    const hashedPassword = bcrypt.hashSync(password, 10);
+
+                    // Create new user
+                    const newUser = new userModel({
+                        username: username,
+                        email: email,
+                        password: hashedPassword,
+                        role: userRole._id,
+                        status: false
+                    });
+
+                    await newUser.save();
+
+                    // Send password email
+                    try {
+                        await sendPasswordEmail(email, username, password);
+                    } catch (emailError) {
+                        console.log("Warning: Email not sent to", email, "but user was created");
+                    }
+
+                    results.success.push({
+                        row: rowNum,
+                        username: username,
+                        email: email,
+                        message: 'Tài khoản được tạo thành công. Email mật khẩu đã được gửi.'
+                    });
+
+                } catch (error) {
+                    results.errors.push({
+                        row: rowNum,
+                        message: error.message
+                    });
+                }
+            }
+
+            // Close and delete the uploaded file
+            workbook.destroy();
+            fs.unlinkSync(filePath);
+
+            return results;
+
+        } catch (error) {
+            // Delete file if it exists
+            if (fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+            }
+            throw error;
         }
     }
 }

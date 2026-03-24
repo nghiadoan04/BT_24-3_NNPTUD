@@ -4,6 +4,7 @@ let { CreateUserValidator, validationResult } = require('../utils/validatorHandl
 let userModel = require("../schemas/users");
 let userController = require('../controllers/users')
 let { CheckLogin, CheckRole } = require('../utils/authHandler')
+let { uploadExcel } = require('../utils/uploadHandler')
 
 
 router.get("/", CheckLogin, CheckRole("ADMIN", "MODERATOR"), async function (req, res, next) {
@@ -71,6 +72,33 @@ router.delete("/:id", async function (req, res, next) {
     }
     res.send(updatedItem);
   } catch (err) {
+    res.status(400).send({ message: err.message });
+  }
+});
+
+// Import users from Excel file
+router.post("/import-users/from-excel", CheckLogin, CheckRole("ADMIN"), uploadExcel.single('file'), async function (req, res, next) {
+  try {
+    if (!req.file) {
+      return res.status(400).send({ message: "Vui lòng upload file Excel" });
+    }
+
+    const filePath = req.file.path;
+    const results = await userController.ImportUsersFromExcel(filePath);
+
+    res.send({
+      message: "Import hoàn tất",
+      successCount: results.success.length,
+      errorCount: results.errors.length,
+      success: results.success,
+      errors: results.errors
+    });
+
+  } catch (err) {
+    // Clean up file if it still exists
+    if (req.file && require('fs').existsSync(req.file.path)) {
+      require('fs').unlinkSync(req.file.path);
+    }
     res.status(400).send({ message: err.message });
   }
 });
